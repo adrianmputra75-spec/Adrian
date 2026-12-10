@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "RideSession": {
+      "title": "RideSession",
+      "description": "Recorded downhill MTB ride telemetry and achievements",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "User UID who completed the ride"
+        },
+        "riderName": {
+          "type": "string",
+          "description": "Display name of the downhill rider"
+        },
+        "terrainId": {
+          "type": "string",
+          "description": "Selected terrain preset identifier"
+        },
+        "terrainName": {
+          "type": "string",
+          "description": "Name of the terrain track"
+        },
+        "topSpeedKmh": {
+          "type": "number",
+          "description": "Maximum speed reached during the descent in km/h"
+        },
+        "distanceTraveledM": {
+          "type": "number",
+          "description": "Total distance traveled in meters"
+        },
+        "maxGForce": {
+          "type": "number",
+          "description": "Peak G-Force recorded during the ride"
+        },
+        "completedFinish": {
+          "type": "boolean",
+          "description": "Whether the rider crossed the 6,000m finish gantry"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Timestamp when the ride was recorded"
+        }
+      },
+      "required": ["userId", "topSpeedKmh", "distanceTraveledM", "createdAt"]
+    },
+    "SavedPrompt": {
+      "title": "SavedPrompt",
+      "description": "Custom prompt scripts saved by the user",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "User UID who saved the prompt"
+        },
+        "title": {
+          "type": "string",
+          "description": "Prompt title"
+        },
+        "category": {
+          "type": "string",
+          "description": "Prompt category platform"
+        },
+        "promptText": {
+          "type": "string",
+          "description": "The full prompt script text"
+        },
+        "arMode": {
+          "type": "string",
+          "description": "AR mode: spatial-passthrough, tabletop, or street-anchor"
+        },
+        "lgbModelName": {
+          "type": "string",
+          "description": "Associated .lgb 3D model filename"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp"
+        }
+      },
+      "required": ["userId", "title", "promptText", "createdAt"]
+    },
+    "LgbModelFile": {
+      "title": "LgbModelFile",
+      "description": "VR Downhill Player and NPC .lgb 3D model asset records",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Filename with .lgb extension" },
+        "type": { "type": "string", "enum": ["player", "npc"], "description": "Character category" },
+        "sizeBytes": { "type": "number", "description": "File size in bytes" },
+        "status": { "type": "string", "description": "Loaded in game or standby status" },
+        "validationStatus": { "type": "string", "description": "Format check result" },
+        "triangles": { "type": "number", "description": "Polygon count" },
+        "isLoadedInGame": { "type": "boolean", "description": "Whether active in VR simulation" },
+        "uploadedAt": { "type": "string", "description": "ISO upload date" },
+        "userId": { "type": "string", "description": "Uploader user ID" }
+      },
+      "required": ["name", "type", "sizeBytes", "status", "uploadedAt"]
+    }
+  },
+  "firestore": {
+    "/rides/{rideId}": {
+      "schema": {
+        "$ref": "RideSession"
+      },
+      "description": "Leaderboard and telemetry history of downhill rides"
+    },
+    "/prompts/{promptId}": {
+      "schema": {
+        "$ref": "SavedPrompt"
+      },
+      "description": "User saved cinematic VR and video prompt scripts"
+    },
+    "/lgb_files/{fileId}": {
+      "schema": {
+        "$ref": "LgbModelFile"
+      },
+      "description": "Uploaded Player and NPC .lgb 3D models for VR Downhill Game"
+    }
+  }
+}

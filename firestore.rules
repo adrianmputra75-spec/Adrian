@@ -1,0 +1,46 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.matches('^[a-zA-Z0-9_\\-]+$') && id.size() > 0 && id.size() <= 64;
+    }
+
+    // Downhill MTB Ride Sessions & Leaderboard
+    match /rides/{rideId} {
+      allow read: if true;
+      allow create: if isAuthenticated() 
+                    && isValidId(rideId)
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.topSpeedKmh is number
+                    && request.resource.data.distanceTraveledM is number;
+      allow update, delete: if isOwner(resource.data.userId);
+    }
+
+    // User Saved Prompts
+    match /prompts/{promptId} {
+      allow read: if true;
+      allow create: if isAuthenticated() 
+                    && isValidId(promptId)
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.title is string
+                    && request.resource.data.promptText is string;
+      allow update, delete: if isOwner(resource.data.userId);
+    }
+
+    // VR Downhill Admin .lgb 3D Models (Player & NPC)
+    match /lgb_files/{fileId} {
+      allow read: if true;
+      allow create, update: if isValidId(fileId);
+      allow delete: if isValidId(fileId);
+    }
+  }
+}

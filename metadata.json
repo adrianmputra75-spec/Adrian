@@ -1,0 +1,6 @@
+{
+  "name": "VR Downhill MTB - 3D Topography & Cinematic POV Prompt Studio",
+  "description": "Interactive 3D topography downhill mountain bike VR POV simulator and cinematic prompt script generator for virtual reality, AI video models, and spatial 3D engines.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
