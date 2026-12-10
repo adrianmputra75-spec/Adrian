@@ -3,6 +3,13 @@ import * as THREE from 'three';
 import { TerrainPreset, TelemetryData, ViewMode, StuntType, CombatAction, RivalRacerData, WeatherCondition, SoundscapeConfig } from '../types';
 import { soundSynth } from '../utils/audioSynthesizer';
 import { spatialSoundManager } from '../utils/spatialSoundManager';
+import {
+  applyRoomEnvironmentIBL,
+  createAsphaltRoadPbrMaps,
+  createRadialContactShadowTexture,
+  createUrbanConcretePbrMaps,
+  detectSoftwareWebGL,
+} from '../utils/pbrFloorAndRender';
 import { 
   Play, Pause, Volume2, VolumeX, Eye, Glasses, Mountain, 
   RotateCcw, Zap, Compass, TreePine, Flag, 
@@ -317,13 +324,18 @@ function getTerrainElevation(vx: number, vz: number, track: THREE.CatmullRomCurv
 
   let height = urbanTerrainHeight;
 
-  // Smooth, wide urban expressway roadbed & city sidewalks along the track
+  // Depress terrain cleanly beneath the 6-vertex solid road+curb ribbon (<= 5.8m) so terrain never pierces asphalt,
+  // then blend smoothly across the surrounding urban concrete sidewalk/plaza corridor (5.8m .. 34m).
   const distToTrack = Math.hypot(vx - ptOnTrack.x, vz - ptOnTrack.z);
-  const roadBedWidth = 32.0; // Wide urban boulevard & sidewalk zone
-  if (distToTrack < roadBedWidth) {
-    const factor = distToTrack / roadBedWidth;
+  const corridorInner = 5.6;
+  const corridorOuter = 34.0;
+  if (distToTrack <= corridorInner) {
+    height = ptOnTrack.y - 0.36;
+  } else if (distToTrack < corridorOuter) {
+    const factor = (distToTrack - corridorInner) / (corridorOuter - corridorInner);
     const smoothFactor = factor * factor * (3 - 2 * factor);
-    height = ptOnTrack.y * (1 - smoothFactor) + height * smoothFactor;
+    const edgeShoulderY = ptOnTrack.y - 0.04;
+    height = edgeShoulderY * (1 - smoothFactor) + height * smoothFactor;
   }
 
   return height;
@@ -693,8 +705,9 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
   const crashDustVelRef = useRef<Float32Array | null>(null);
   const rockCollidersRef = useRef<{ progress: number; laneOffset: number; radius: number }[]>([]);
 
-  // Rivals 3D Meshes
-  const rivalGroupsRef = useRef<{ [id: string]: { group: THREE.Group; frontWheel: THREE.Group; rearWheel: THREE.Group; torso: THREE.Group } }>({});
+  // Rivals & Contact Shadow 3D Meshes
+  const rivalGroupsRef = useRef<{ [id: string]: { group: THREE.Group; frontWheel: THREE.Group; rearWheel: THREE.Group; torso: THREE.Group; contactShadow: THREE.Mesh } }>({});
+  const playerContactShadowRef = useRef<THREE.Mesh | null>(null);
 
   const terrainMeshRef = useRef<THREE.Mesh | null>(null);
   const contourLinesRef = useRef<THREE.LineSegments | null>(null);
@@ -979,13 +992,13 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
       }
     }
 
-    // Wet Road Reflectivity Sheen
+    // Wet Road Reflectivity Sheen (multiplies roughnessMap)
     if (trailMatRef.current) {
       if (targetWeather === 'rain' || targetWeather === 'thunderstorm') {
-        trailMatRef.current.roughness = 0.12;
-        trailMatRef.current.metalness = 0.38;
+        trailMatRef.current.roughness = 0.22;
+        trailMatRef.current.metalness = 0.34;
       } else {
-        trailMatRef.current.roughness = 0.38;
+        trailMatRef.current.roughness = 0.78;
         trailMatRef.current.metalness = 0.08;
       }
       trailMatRef.current.needsUpdate = true;
@@ -1015,73 +1028,6 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
       applyWeatherConditions(initialWeather);
     }
   }, [initialWeather, applyWeatherConditions]);
-
-  // Helper to create procedural modern city ground terrain texture
-  const createCityTerrainTexture = () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1024;
-    canvas.height = 1024;
-    const ctx = canvas.getContext('2d')!;
-
-    // Base dark slate city pavement
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, 1024, 1024);
-
-    // Secondary city street grid
-    ctx.fillStyle = '#1e293b';
-    for (let x = 0; x < 1024; x += 128) {
-      ctx.fillRect(x, 0, 14, 1024);
-    }
-    for (let y = 0; y < 1024; y += 128) {
-      ctx.fillRect(0, y, 1024, 14);
-    }
-
-    // Modern architectural plaza pavers & sidewalk concrete blocks
-    for (let bx = 16; bx < 1024; bx += 128) {
-      for (let by = 16; by < 1024; by += 128) {
-        const isAlt = (bx + by) % 256 === 0;
-        ctx.fillStyle = isAlt ? '#1e293b' : '#172033';
-        ctx.fillRect(bx, by, 108, 108);
-
-        // Concrete paving joint borders
-        ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(bx + 1, by + 1, 106, 106);
-
-        // Subtle geometric courtyard pattern
-        if ((bx * 7 + by * 13) % 5 === 0) {
-          ctx.fillStyle = '#334155';
-          ctx.fillRect(bx + 20, by + 20, 68, 68);
-          ctx.strokeStyle = '#475569';
-          ctx.strokeRect(bx + 30, by + 30, 48, 48);
-        }
-      }
-    }
-
-    // Pedestrian crosswalk stripes at street intersections
-    ctx.fillStyle = '#f8fafc';
-    for (let x = 60; x < 1024; x += 256) {
-      for (let c = 0; c < 8; c++) {
-        ctx.fillRect(x + c * 10, 62, 6, 22);
-      }
-    }
-
-    // Secondary solid urban roadway grid accents
-    ctx.fillStyle = '#1e293b';
-    for (let y = 0; y < 1024; y += 128) {
-      ctx.fillRect(0, y + 6, 1024, 2);
-    }
-
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(40, 40);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.needsUpdate = true;
-    return tex;
-  };
-
-
 
   // Build a 3D Rider + Mountain Bike model
   const createCompleteBikeAndRider = (isPlayer: boolean, customColors?: {
@@ -1714,6 +1660,12 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
     }
 
     root.add(riderGroup);
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
     return { root, frontWheel: frontW.wheelRotator, rearWheel: rearW.wheelRotator, torso };
   };
 
@@ -2346,9 +2298,15 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
           const offset = side * (2.2 + Math.abs(Math.sin(p * 220 + b * 11)) * 3.1);
           const rockX = pt.x + right.x * offset;
           const rockZ = pt.z + right.z * offset;
-          const rockY = getTerrainElevation(rockX, rockZ, track) + 0.12;
-
           const baseRadius = 0.38 + ((secIdx * 7 + b * 11) % 5) * 0.16;
+          const absOff = Math.abs(offset);
+          const surfaceY =
+            absOff <= 3.5
+              ? pt.y + 0.03
+              : absOff <= 4.6
+              ? pt.y + 0.055
+              : getTerrainElevation(rockX, rockZ, track);
+          const rockY = surfaceY + baseRadius * 0.38;
           const rockGeo = new THREE.DodecahedronGeometry(baseRadius, 0);
           const pos = rockGeo.attributes.position;
           for (let v = 0; v < pos.count; v++) {
@@ -2404,8 +2362,8 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
 
       const rockX = pt.x + right.x * lane;
       const rockZ = pt.z + right.z * lane;
-      // Sit solidly directly on top of the road ribbon
-      const rockY = pt.y + 0.03 + baseRadius * 0.48;
+      // Sit solidly directly on top of the asphalt road ribbon with zero hover gap
+      const rockY = pt.y + 0.03 + baseRadius * 0.40;
 
       const rockMesh = new THREE.Mesh(rockGeo, rockMaterials[hazardIdx % rockMaterials.length]);
       rockMesh.position.set(rockX, rockY, rockZ);
@@ -2686,7 +2644,12 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
       const postX = isLeft ? -4.1 : 4.1;
       const armDir = isLeft ? 1 : -1;
 
-      // Vertical post
+      // Concrete anchor pedestal + vertical post seated on sidewalk curb
+      const poleFooting = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.5, 0.42), plinthMat);
+      poleFooting.position.set(postX, -0.15, 0);
+      poleFooting.receiveShadow = true;
+      lightGroup.add(poleFooting);
+
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 5.8, 8), streetLightPoleMat);
       pole.position.set(postX, 2.9, 0);
       pole.castShadow = true;
@@ -2728,6 +2691,11 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
       gantry.quaternion.setFromRotationMatrix(basisMat);
 
       [-4.0, 4.0].forEach((colX) => {
+        const footing = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 0.55), plinthMat);
+        footing.position.set(colX, -0.15, 0);
+        footing.receiveShadow = true;
+        gantry.add(footing);
+
         const col = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 5.6, 8), streetLightPoleMat);
         col.position.set(colX, 2.8, 0);
         col.castShadow = true;
@@ -2808,11 +2776,12 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
     aerialCam.lookAt(0, 80, -1800);
     aerialCameraRef.current = aerialCam;
 
+    const isSoftwareGl = detectSoftwareWebGL();
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
         canvas,
-        antialias: true,
+        antialias: !isSoftwareGl,
         powerPreference: 'high-performance',
         stencil: false,
         alpha: true,
@@ -2823,12 +2792,17 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
       return;
     }
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = isSunnySky ? 1.28 : 1.10;
-    renderer.shadowMap.enabled = true;
+    renderer.toneMappingExposure = isSunnySky ? 1.24 : 1.08;
+    renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     rendererRef.current = renderer;
+
+    // RoomEnvironment Studio/Outdoor IBL for crisp metallic & carbon PBR reflections
+    const disposeEnv = applyRoomEnvironmentIBL(renderer, scene);
+    const maxAnisotropy = isSoftwareGl ? 1 : renderer.capabilities.getMaxAnisotropy();
 
     // 1. SKY DOME
     const skyGeo = new THREE.SphereGeometry(32000, 32, 24);
@@ -2850,24 +2824,33 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
     scene.add(sunDisc);
     sunDiscRef.current = sunDisc;
 
-    // Lighting
+    // Lighting with tight bike-following DirectionalLight shadow frustum
     const hemiLight = new THREE.HemisphereLight(
       isSunnySky ? 0xdbeafe : terrain.ambientLightColor,
       0x475569,
-      isSunnySky ? 1.7 : 1.2
+      isSunnySky ? 1.45 : 1.05
     );
     scene.add(hemiLight);
     ambientLightRef.current = hemiLight;
 
     const dirLight = new THREE.DirectionalLight(
       isSunnySky ? 0xfffaed : terrain.sunColor,
-      isSunnySky ? 3.2 : 2.4
+      isSunnySky ? 3.0 : 2.2
     );
-    dirLight.position.set(2800, 4200, -7500);
-    dirLight.castShadow = true;
-    dirLight.shadow.mapSize.width = 1024;
-    dirLight.shadow.mapSize.height = 1024;
-    dirLight.shadow.bias = -0.0005;
+    dirLight.position.set(42, 64, -55);
+    dirLight.castShadow = !isSoftwareGl;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.near = 5;
+    dirLight.shadow.camera.far = 220;
+    const shadowBound = 42;
+    dirLight.shadow.camera.left = -shadowBound;
+    dirLight.shadow.camera.right = shadowBound;
+    dirLight.shadow.camera.top = shadowBound;
+    dirLight.shadow.camera.bottom = -shadowBound;
+    dirLight.shadow.bias = -0.0004;
+    dirLight.shadow.normalBias = 0.025;
+    scene.add(dirLight.target);
     scene.add(dirLight);
     sunLightRef.current = dirLight;
 
@@ -2875,8 +2858,8 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
     const track = generateTrackSpline();
     trackCurveRef.current = track;
 
-    // 4. TERRAIN MESH
-    const terrainResolution = 130;
+    // 4. TERRAIN MESH (Higher-density Urban Concrete Plaza Ground)
+    const terrainResolution = 200;
     const terrainGeo = new THREE.PlaneGeometry(3600, 4800, terrainResolution, terrainResolution);
     terrainGeo.rotateX(-Math.PI / 2);
     terrainGeo.translate(0, 0, -1500);
@@ -2890,11 +2873,14 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
     }
     terrainGeo.computeVertexNormals();
 
-    const terrainTexture = createCityTerrainTexture();
+    const urbanConcreteMaps = createUrbanConcretePbrMaps(maxAnisotropy, 56, 56);
     const terrainMat = new THREE.MeshStandardMaterial({
-      map: terrainTexture,
-      roughness: 0.85,
-      metalness: 0.05,
+      map: urbanConcreteMaps.map,
+      roughnessMap: urbanConcreteMaps.roughnessMap,
+      normalMap: urbanConcreteMaps.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.88,
+      metalness: 0.06,
       flatShading: false,
     });
     const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
@@ -2902,58 +2888,58 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
     scene.add(terrainMesh);
     terrainMeshRef.current = terrainMesh;
 
-    // 5. ROADWAY (UNIFIED WATERTIGHT SOLID 3D ASPHALT ROADWAY - ZERO TRANSPARENT GAPS)
-    const trackPoints = track.getPoints(540);
+    // 5. ROADWAY (WATERTIGHT 6-VERTEX PBR SMOOTH ASPHALT + RAISED CONCRETE CURB SIDEWALKS)
+    const trackPoints = track.getPoints(580);
     const ribbonGeo = new THREE.BufferGeometry();
     const ribbonVertices: number[] = [];
     const ribbonIndices: number[] = [];
     const ribbonUVs: number[] = [];
 
-    // Unified 4-vertex cross-section per step:
-    // v0: Left smooth beveled edge sinking smoothly into ground (-4.5m, y - 0.28m)
-    // v1: Left road edge (-3.4m, y + 0.03m)
-    // v2: Right road edge (+3.4m, y + 0.03m)
-    // v3: Right smooth beveled edge sinking smoothly into ground (+4.5m, y - 0.28m)
+    // 6-vertex cross-section per step matching UV layout in createAsphaltRoadPbrMaps:
+    // v0: Left outer concrete apron buried in terrain (-6.2m, y - 0.40m), u = 0.00
+    // v1: Left concrete sidewalk curb top (-4.6m, y + 0.055m), u = 0.16
+    // v2: Left asphalt road gutter (-3.5m, y + 0.03m), u = 0.19
+    // v3: Right asphalt road gutter (+3.5m, y + 0.03m), u = 0.81
+    // v4: Right concrete sidewalk curb top (+4.6m, y + 0.055m), u = 0.84
+    // v5: Right outer concrete apron buried in terrain (+6.2m, y - 0.40m), u = 1.00
     for (let i = 0; i < trackPoints.length; i++) {
       const p = trackPoints[i];
       const tangent = track.getTangentAt(i / (trackPoints.length - 1)).normalize();
       const normal = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
 
-      const v0 = p.clone().add(normal.clone().multiplyScalar(-4.6));
-      const v1 = p.clone().add(normal.clone().multiplyScalar(-3.4));
-      const v2 = p.clone().add(normal.clone().multiplyScalar(3.4));
-      const v3 = p.clone().add(normal.clone().multiplyScalar(4.6));
+      const v0 = p.clone().add(normal.clone().multiplyScalar(-6.2));
+      const v1 = p.clone().add(normal.clone().multiplyScalar(-4.6));
+      const v2 = p.clone().add(normal.clone().multiplyScalar(-3.5));
+      const v3 = p.clone().add(normal.clone().multiplyScalar(3.5));
+      const v4 = p.clone().add(normal.clone().multiplyScalar(4.6));
+      const v5 = p.clone().add(normal.clone().multiplyScalar(6.2));
 
       ribbonVertices.push(
-        v0.x, v0.y - 0.28, v0.z,
-        v1.x, v1.y + 0.03, v1.z,
+        v0.x, v0.y - 0.40, v0.z,
+        v1.x, v1.y + 0.055, v1.z,
         v2.x, v2.y + 0.03, v2.z,
-        v3.x, v3.y - 0.28, v3.z
+        v3.x, v3.y + 0.03, v3.z,
+        v4.x, v4.y + 0.055, v4.z,
+        v5.x, v5.y - 0.40, v5.z
       );
 
       const vCoord = i / 6;
       ribbonUVs.push(
-        0.0, vCoord,
-        0.12, vCoord,
-        0.88, vCoord,
-        1.0, vCoord
+        0.00, vCoord,
+        0.16, vCoord,
+        0.19, vCoord,
+        0.81, vCoord,
+        0.84, vCoord,
+        1.00, vCoord
       );
 
       if (i < trackPoints.length - 1) {
-        const c = i * 4;
-        const n = (i + 1) * 4;
-
-        // Strip 1: Left smooth beveled skirt
-        ribbonIndices.push(c + 0, n + 0, c + 1);
-        ribbonIndices.push(n + 0, n + 1, c + 1);
-
-        // Strip 2: Main asphalt road surface
-        ribbonIndices.push(c + 1, n + 1, c + 2);
-        ribbonIndices.push(n + 1, n + 2, c + 2);
-
-        // Strip 3: Right smooth beveled skirt
-        ribbonIndices.push(c + 2, n + 2, c + 3);
-        ribbonIndices.push(n + 2, n + 3, c + 3);
+        const c = i * 6;
+        const n = (i + 1) * 6;
+        for (let strip = 0; strip < 5; strip++) {
+          ribbonIndices.push(c + strip, n + strip, c + strip + 1);
+          ribbonIndices.push(n + strip, n + strip + 1, c + strip + 1);
+        }
       }
     }
     ribbonGeo.setAttribute('position', new THREE.Float32BufferAttribute(ribbonVertices, 3));
@@ -2961,46 +2947,22 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
     ribbonGeo.setIndex(ribbonIndices);
     ribbonGeo.computeVertexNormals();
 
-    const trailCanvas = document.createElement('canvas');
-    trailCanvas.width = 512;
-    trailCanvas.height = 512;
-    const tCtx = trailCanvas.getContext('2d')!;
-    // Solid dark asphalt roadbed
-    tCtx.fillStyle = '#1e293b';
-    tCtx.fillRect(0, 0, 512, 512);
-
-    // Smooth beveled outer ground transition edges
-    tCtx.fillStyle = '#0f172a';
-    tCtx.fillRect(0, 0, 60, 512);
-    tCtx.fillRect(452, 0, 60, 512);
-
-    // Solid white road boundary line stripes
-    tCtx.fillStyle = '#f8fafc';
-    tCtx.fillRect(60, 0, 14, 512);
-    tCtx.fillRect(438, 0, 14, 512);
-
-    // High-visibility golden dashed centerline
-    tCtx.fillStyle = '#facc15';
-    for (let d = 0; d < 512; d += 96) {
-      tCtx.fillRect(248, d, 16, 56);
-    }
-    const trailTex = new THREE.CanvasTexture(trailCanvas);
-    trailTex.wrapS = THREE.RepeatWrapping;
-    trailTex.wrapT = THREE.RepeatWrapping;
-    trailTex.repeat.set(1, 38);
-    trailTex.colorSpace = THREE.SRGBColorSpace;
-
+    const asphaltRoadPbr = createAsphaltRoadPbrMaps(maxAnisotropy, 44);
     const trailMat = new THREE.MeshStandardMaterial({
-      map: trailTex,
-      roughness: 0.38,
+      map: asphaltRoadPbr.map,
+      roughnessMap: asphaltRoadPbr.roughnessMap,
+      normalMap: asphaltRoadPbr.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.78,
       metalness: 0.08,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
     trailMatRef.current = trailMat;
     const trailMesh = new THREE.Mesh(ribbonGeo, trailMat);
+    trailMesh.receiveShadow = true;
     scene.add(trailMesh);
 
     // 6. STUNT LAUNCH RAMPS (DOWNHILL DOMINATION)
@@ -3064,12 +3026,30 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
     // Initial Weather Conditions setup
     applyWeatherConditions(weatherRef.current);
 
+    // Shared Contact Shadow resources for player bike & all 5 AI rivals
+    const contactShadowTex = createRadialContactShadowTexture();
+    const contactShadowGeo = new THREE.PlaneGeometry(1.15, 2.05);
+    contactShadowGeo.rotateX(-Math.PI / 2);
+    const playerShadowMat = new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const playerContactShadow = new THREE.Mesh(contactShadowGeo, playerShadowMat);
+    scene.add(playerContactShadow);
+    playerContactShadowRef.current = playerContactShadow;
+
     // 9. ATTACH PLAYER BIKE & RIDER MODEL (MATCHING REFERENCE IMAGE)
     const playerModel = createCompleteBikeAndRider(true);
     scene.add(playerModel.root);
     bikeRootGroupRef.current = playerModel.root;
 
-    // 10. ATTACH 5 DOWNHILL DOMINATION AI RIVALS
+    // 10. ATTACH 5 DOWNHILL DOMINATION AI RIVALS + CONTACT SHADOWS
+    const rivalShadowMats: THREE.MeshBasicMaterial[] = [];
     INITIAL_RIVALS.forEach((rival, idx) => {
       const rivalModel = createCompleteBikeAndRider(false, {
         jersey: rival.jerseyColor,
@@ -3079,11 +3059,18 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
         numberBib: `#${idx + 1}`,
       });
       scene.add(rivalModel.root);
+
+      const rShadowMat = playerShadowMat.clone();
+      rivalShadowMats.push(rShadowMat);
+      const rShadowMesh = new THREE.Mesh(contactShadowGeo, rShadowMat);
+      scene.add(rShadowMesh);
+
       rivalGroupsRef.current[rival.id] = {
         group: rivalModel.root,
         frontWheel: rivalModel.frontWheel,
         rearWheel: rivalModel.rearWheel,
         torso: rivalModel.torso,
+        contactShadow: rShadowMesh,
       };
     });
 
@@ -3143,6 +3130,11 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
     crashDustParticlesRef.current = debrisParticles;
     crashDustVelRef.current = debrisVels;
 
+    // Pre-compile shaders on hardware GPU to avoid first-frame stutter
+    if (!isSoftwareGl) {
+      renderer.compile(scene, mainCam);
+    }
+
     // Handle Window Resize
     const handleResize = () => {
       if (!containerRef.current || !rendererRef.current || !cameraRef.current) return;
@@ -3158,11 +3150,18 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      disposeEnv();
       renderer.dispose();
       terrainGeo.dispose();
-      terrainTexture.dispose();
+      terrainMat.dispose();
+      urbanConcreteMaps.dispose();
       ribbonGeo.dispose();
-      trailTex.dispose();
+      trailMat.dispose();
+      asphaltRoadPbr.dispose();
+      contactShadowGeo.dispose();
+      playerShadowMat.dispose();
+      rivalShadowMats.forEach((m) => m.dispose());
+      contactShadowTex.dispose();
       skyGeo.dispose();
       sunDiscGeo.dispose();
     };
@@ -3718,12 +3717,15 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
         const playerWorldX = _vecA.x + roadNormal.x * sim.laneOffset;
         const playerWorldZ = _vecA.z + roadNormal.z * sim.laneOffset;
 
-        // Compute exact road surface elevation at player's lateral lane
+        // Compute exact road surface elevation at player's lateral lane (6-vertex asphalt + curb ribbon)
         let playerRoadY = _vecA.y + 0.03;
         const absPlayerLane = Math.abs(sim.laneOffset);
-        if (absPlayerLane > 3.4) {
-          const t = Math.min(1.0, (absPlayerLane - 3.4) / 1.2);
-          playerRoadY = THREE.MathUtils.lerp(_vecA.y + 0.03, _vecA.y - 0.28, t);
+        if (absPlayerLane > 3.5 && absPlayerLane <= 4.6) {
+          const t = Math.min(1.0, (absPlayerLane - 3.5) / 1.1);
+          playerRoadY = THREE.MathUtils.lerp(_vecA.y + 0.03, _vecA.y + 0.055, t);
+        } else if (absPlayerLane > 4.6) {
+          const t = Math.min(1.0, (absPlayerLane - 4.6) / 1.6);
+          playerRoadY = THREE.MathUtils.lerp(_vecA.y + 0.055, _vecA.y - 0.40, t);
         }
 
         // Zero-penetration ground contact:
@@ -3975,6 +3977,32 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
             posAttr.needsUpdate = true;
           }
 
+          // Update player contact shadow directly beneath wheels on road surface
+          if (playerContactShadowRef.current) {
+            const pShadow = playerContactShadowRef.current;
+            const airClearance = sim.isCrashed ? crashBounceY : Math.max(0, sim.suspensionOffset);
+            pShadow.position.set(playerWorldX, playerRoadY + 0.015, playerWorldZ);
+            _tempMat.makeBasis(_right, _orthoUp, _forward);
+            pShadow.quaternion.setFromRotationMatrix(_tempMat);
+            const shadowScale = 1.0 + Math.min(0.65, airClearance * 0.22);
+            pShadow.scale.set(shadowScale, 1, shadowScale);
+            (pShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(
+              0.12,
+              0.62 - airClearance * 0.16
+            );
+          }
+
+          // Update dynamic sun directional shadow camera to follow player bike across 6,000m track
+          if (sunLightRef.current) {
+            sunLightRef.current.target.position.copy(bike.position);
+            sunLightRef.current.target.updateMatrixWorld();
+            sunLightRef.current.position.set(
+              bike.position.x + 36,
+              bike.position.y + 58,
+              bike.position.z - 46
+            );
+          }
+
           // Nitro thruster particles
           if (nitroParticlesRef.current) {
             nitroParticlesRef.current.visible = sim.isBoosting && !sim.isCrashed;
@@ -4115,12 +4143,15 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
             }
           }
 
-          // Calculate exact road surface elevation for rival
+          // Calculate exact road surface elevation for rival (matching 6-vertex asphalt + curb ribbon)
           let rivalRoadY = _vecB.y + 0.03;
           const absRivalLane = Math.abs(dynamicLane);
-          if (absRivalLane > 3.4) {
-            const t = Math.min(1.0, (absRivalLane - 3.4) / 1.2);
-            rivalRoadY = THREE.MathUtils.lerp(_vecB.y + 0.03, _vecB.y - 0.28, t);
+          if (absRivalLane > 3.5 && absRivalLane <= 4.6) {
+            const t = Math.min(1.0, (absRivalLane - 3.5) / 1.1);
+            rivalRoadY = THREE.MathUtils.lerp(_vecB.y + 0.03, _vecB.y + 0.055, t);
+          } else if (absRivalLane > 4.6) {
+            const t = Math.min(1.0, (absRivalLane - 4.6) / 1.6);
+            rivalRoadY = THREE.MathUtils.lerp(_vecB.y + 0.055, _vecB.y - 0.40, t);
           }
 
           // Set base Y above road surface with zero penetration
@@ -4150,6 +4181,18 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
           const rivalSpeedMs = rival.speedKmh / 3.6;
           rivalMeshObj.frontWheel.rotation.x += (rivalSpeedMs / 0.36) * dt;
           rivalMeshObj.rearWheel.rotation.x += (rivalSpeedMs / 0.36) * dt;
+
+          // Update rival adaptive contact shadow on road surface
+          const rAir = Math.max(0, rivalElevationOffset);
+          rivalMeshObj.contactShadow.position.set(rX, rivalRoadY + 0.015, rZ);
+          _tempMat.makeBasis(_right, _orthoUp, _vecC);
+          rivalMeshObj.contactShadow.quaternion.setFromRotationMatrix(_tempMat);
+          const rShadowScale = 1.0 + Math.min(0.6, rAir * 0.2);
+          rivalMeshObj.contactShadow.scale.set(rShadowScale, 1, rShadowScale);
+          (rivalMeshObj.contactShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(
+            0.12,
+            0.58 - rAir * 0.16
+          );
         });
 
         // Player Rank: 1st through 6th

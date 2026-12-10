@@ -1,22 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { LgbModelAsset } from '../types';
 import { formatBytes } from '../utils/lgbManager';
+import {
+  applyRoomEnvironmentIBL,
+  createRadialContactShadowTexture,
+  createUrbanPreviewStage,
+  detectSoftwareWebGL,
+} from '../utils/pbrFloorAndRender';
 import { 
   Box, 
   RotateCw, 
-  Eye, 
   CheckCircle2, 
-  AlertTriangle, 
   ShieldCheck, 
-  Zap, 
   X, 
   Gamepad2,
   Layers,
   Cpu,
   Download,
-  Copy,
-  Cloud
+  Copy
 } from 'lucide-react';
 
 interface LgbModelPreviewerProps {
@@ -35,6 +38,12 @@ export const LgbModelPreviewer: React.FC<LgbModelPreviewerProps> = ({
   const [isRotating, setIsRotating] = useState<boolean>(true);
   const [wireframe, setWireframe] = useState<boolean>(false);
   const [loadedInGameFeedback, setLoadedInGameFeedback] = useState<boolean>(false);
+  const [webglError, setWebglError] = useState<string | null>(null);
+
+  const isRotatingRef = useRef<boolean>(isRotating);
+  useEffect(() => {
+    isRotatingRef.current = isRotating;
+  }, [isRotating]);
 
   const materialsRef = useRef<THREE.MeshStandardMaterial[]>([]);
   const modelGroupRef = useRef<THREE.Group | null>(null);
@@ -46,196 +55,320 @@ export const LgbModelPreviewer: React.FC<LgbModelPreviewerProps> = ({
 
     const width = container.clientWidth || 400;
     const height = container.clientHeight || 340;
+    const isSoftwareGl = detectSoftwareWebGL();
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+        alpha: false,
+      });
+    } catch (err) {
+      console.error('LGB Previewer WebGL init failed:', err);
+      setWebglError('WebGL tidak tersedia untuk pratinjau 3D.');
+      return;
+    }
+
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0a192f); // Deep navy background
+    scene.background = new THREE.Color(0x0b172a);
+    scene.fog = new THREE.Fog(0x0b172a, 6.5, 18);
 
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
-    camera.position.set(0, 1.4, 3.2);
+    // Studio IBL Environment Map for metallic PBR reflections
+    const disposeEnv = applyRoomEnvironmentIBL(renderer, scene);
+    const maxAnisotropy = isSoftwareGl ? 1 : renderer.capabilities.getMaxAnisotropy();
 
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      alpha: true,
-    });
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 80);
+    camera.position.set(1.9, 1.45, 2.55);
 
-    // Studio lighting
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
-    scene.add(ambientLight);
+    const controls = new OrbitControls(camera, canvas);
+    controls.target.set(0, 0.65, 0);
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = 1.5;
+    controls.maxDistance = 5.5;
+    controls.maxPolarAngle = Math.PI * 0.485;
+    controls.update();
 
-    const keyLight = new THREE.DirectionalLight(0x00d4ff, 1.4); // Electric blue keylight
-    keyLight.position.set(4, 5, 4);
+    // 3-Point Studio + Sky-Ground Hemisphere Lighting Rig
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x334155, 0.85);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfff4e6, 2.4);
+    keyLight.position.set(3.2, 4.8, 3.0);
+    keyLight.castShadow = !isSoftwareGl;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.near = 0.5;
+    keyLight.shadow.camera.far = 14;
+    keyLight.shadow.camera.left = -2.4;
+    keyLight.shadow.camera.right = 2.4;
+    keyLight.shadow.camera.top = 2.4;
+    keyLight.shadow.camera.bottom = -2.4;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.02;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xffb703, 1.0); // Warm rimlight
-    rimLight.position.set(-4, 3, -3);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.35);
+    rimLight.position.set(-3.5, 2.8, -3.0);
     scene.add(rimLight);
 
-    // Circular ground grid disc
-    const gridHelper = new THREE.PolarGridHelper(2.5, 16, 8, 32, 0x1e3a8a, 0x172554);
-    gridHelper.position.y = -0.55;
-    scene.add(gridHelper);
+    // Urban Asphalt + Concrete Plaza PBR Floor Stage (top surface at y = 0.00)
+    const stage = createUrbanPreviewStage(maxAnisotropy);
+    scene.add(stage.stageGroup);
+
+    // Soft radial contact shadow directly beneath bike wheels on the asphalt stage
+    const contactShadowTex = createRadialContactShadowTexture();
+    const contactShadowGeo = new THREE.PlaneGeometry(1.05, 1.95);
+    contactShadowGeo.rotateX(-Math.PI / 2);
+    const contactShadowMat = new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const contactShadowPlane = new THREE.Mesh(contactShadowGeo, contactShadowMat);
+    contactShadowPlane.position.set(0, 0.004, 0);
 
     // Procedural 3D model visualization representing the LGB asset
+    // Tire outer radius is 0.41 (major 0.36 + tube 0.05) centered at local y = 0.36 -> local bottom is -0.05.
+    // Positioning modelGroup at y = +0.05 grounds tires flush on y = 0.00 asphalt with zero gap.
     const modelGroup = new THREE.Group();
-    modelGroup.position.y = -0.45;
+    modelGroup.position.y = 0.05;
     modelGroupRef.current = modelGroup;
     scene.add(modelGroup);
+    modelGroup.add(contactShadowPlane);
+    contactShadowPlane.position.y = -0.046; // sits cleanly at world y = 0.004 above asphalt
 
-    // Distinct materials depending on Player vs NPC (matching reference image)
+    // Distinct materials depending on Player vs NPC
     const isPlayer = model.type === 'player';
-    const primaryColor = isPlayer ? 0x8a4b18 : 0x06b6d4; // Warm Wood Brown for Player bike, Cyan for NPC
-    const jerseyColor = isPlayer ? 0xf97316 : 0x0284c7; // Vibrant Orange for Player, Blue for NPC
-    const pantsColor = isPlayer ? 0x0ea5e9 : 0x1e293b; // Bright Azure Blue Pants for Player
-    const helmetColor = isPlayer ? 0x0284c7 : 0x0369a1; // Azure Blue Helmet for Player
+    const primaryColor = isPlayer ? 0x9a5318 : 0x06b6d4;
+    const jerseyColor = isPlayer ? 0xf97316 : 0x0284c7;
+    const pantsColor = isPlayer ? 0x0ea5e9 : 0x1e293b;
+    const helmetColor = isPlayer ? 0x0284c7 : 0x0369a1;
 
     const frameMat = new THREE.MeshStandardMaterial({
       color: primaryColor,
-      roughness: 0.45,
-      metalness: 0.2,
+      roughness: 0.32,
+      metalness: 0.55,
       wireframe,
     });
     const blackMat = new THREE.MeshStandardMaterial({
       color: 0x18181b,
-      roughness: 0.6,
-      metalness: 0.3,
+      roughness: 0.45,
+      metalness: 0.65,
+      wireframe,
+    });
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.16,
+      metalness: 0.94,
       wireframe,
     });
     const rubberMat = new THREE.MeshStandardMaterial({
-      color: 0x09090b,
-      roughness: 0.9,
+      color: 0x0f172a,
+      roughness: 0.88,
+      metalness: 0.05,
       wireframe,
     });
     const riderJerseyMat = new THREE.MeshStandardMaterial({
       color: jerseyColor,
-      roughness: 0.5,
+      roughness: 0.58,
+      metalness: 0.05,
       wireframe,
     });
     const pantsMat = new THREE.MeshStandardMaterial({
       color: pantsColor,
-      roughness: 0.6,
+      roughness: 0.68,
+      metalness: 0.04,
       wireframe,
     });
     const helmetMat = new THREE.MeshStandardMaterial({
       color: helmetColor,
-      roughness: 0.3,
-      metalness: 0.2,
+      roughness: 0.22,
+      metalness: 0.35,
       wireframe,
     });
     const skinMat = new THREE.MeshStandardMaterial({
       color: 0xf5b895,
-      roughness: 0.6,
+      roughness: 0.62,
+      metalness: 0.02,
       wireframe,
     });
 
-    materialsRef.current = [frameMat, blackMat, rubberMat, riderJerseyMat, pantsMat, helmetMat, skinMat];
+    materialsRef.current = [frameMat, blackMat, chromeMat, rubberMat, riderJerseyMat, pantsMat, helmetMat, skinMat];
 
-    // Bike Wheels
-    const tireGeo = new THREE.TorusGeometry(0.36, 0.05, 16, 32);
-    const frontWheel = new THREE.Mesh(tireGeo, rubberMat);
-    frontWheel.position.set(0, 0.36, 0.65);
-    frontWheel.rotation.y = Math.PI / 2;
-    modelGroup.add(frontWheel);
+    // Detailed Bike Wheels with Rims, Spokes & Disc Rotors
+    const tireGeo = new THREE.TorusGeometry(0.36, 0.05, 18, 36);
+    const rimGeo = new THREE.TorusGeometry(0.312, 0.016, 12, 36);
+    const rotorGeo = new THREE.CylinderGeometry(0.105, 0.105, 0.008, 24);
+    rotorGeo.rotateZ(Math.PI / 2);
+    const hubGeo = new THREE.CylinderGeometry(0.024, 0.024, 0.12, 16);
+    hubGeo.rotateZ(Math.PI / 2);
 
-    const rearWheel = new THREE.Mesh(tireGeo, rubberMat);
-    rearWheel.position.set(0, 0.36, -0.65);
-    rearWheel.rotation.y = Math.PI / 2;
-    modelGroup.add(rearWheel);
+    const buildWheel = (zPos: number) => {
+      const wGroup = new THREE.Group();
+      wGroup.position.set(0, 0.36, zPos);
 
-    // Frame tubes (Brown frame matching reference image)
-    const topTube = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.75, 12), frameMat);
-    topTube.position.set(0, 0.68, 0.05);
-    topTube.rotation.x = Math.PI / 2.2;
+      const tire = new THREE.Mesh(tireGeo, rubberMat);
+      tire.rotation.y = Math.PI / 2;
+      wGroup.add(tire);
+
+      const rim = new THREE.Mesh(rimGeo, blackMat);
+      rim.rotation.y = Math.PI / 2;
+      wGroup.add(rim);
+
+      const rotor = new THREE.Mesh(rotorGeo, chromeMat);
+      rotor.position.set(-0.045, 0, 0);
+      wGroup.add(rotor);
+
+      const hub = new THREE.Mesh(hubGeo, chromeMat);
+      wGroup.add(hub);
+
+      const spokeGeo = new THREE.CylinderGeometry(0.0025, 0.0025, 0.60, 6);
+      for (let s = 0; s < 6; s++) {
+        const spoke = new THREE.Mesh(spokeGeo, chromeMat);
+        spoke.rotation.x = (s / 6) * Math.PI;
+        wGroup.add(spoke);
+      }
+
+      return wGroup;
+    };
+
+    modelGroup.add(buildWheel(0.65));
+    modelGroup.add(buildWheel(-0.65));
+
+    // Frame tubes & front suspension fork connecting headtube to front axle
+    const topTube = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.028, 0.72, 14), frameMat);
+    topTube.position.set(0, 0.74, 0.06);
+    topTube.rotation.x = Math.PI / 2.25;
     modelGroup.add(topTube);
 
-    const downTube = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.85, 12), frameMat);
-    downTube.position.set(0, 0.52, 0.12);
-    downTube.rotation.x = Math.PI / 3.2;
+    const downTube = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.038, 0.85, 14), frameMat);
+    downTube.position.set(0, 0.56, 0.12);
+    downTube.rotation.x = Math.PI / 3.1;
     modelGroup.add(downTube);
 
-    const seatTube = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.65, 12), frameMat);
-    seatTube.position.set(0, 0.55, -0.15);
+    const seatTube = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.62, 14), frameMat);
+    seatTube.position.set(0, 0.58, -0.18);
     seatTube.rotation.x = -Math.PI / 7;
     modelGroup.add(seatTube);
 
+    // Dual fork stanchions + rear chainstays
+    [-0.06, 0.06].forEach((fx) => {
+      const forkLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.018, 0.56, 12), chromeMat);
+      forkLeg.position.set(fx, 0.61, 0.54);
+      forkLeg.rotation.x = -0.36;
+      modelGroup.add(forkLeg);
+
+      const stay = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.014, 0.52, 10), frameMat);
+      stay.position.set(fx, 0.39, -0.40);
+      stay.rotation.x = 1.44;
+      modelGroup.add(stay);
+    });
+
     // Saddle (Black)
     const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 0.22), blackMat);
-    saddle.position.set(0, 0.85, -0.22);
+    saddle.position.set(0, 0.86, -0.24);
     modelGroup.add(saddle);
 
-    // Handlebar (Black)
-    const handlebar = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.7, 12), blackMat);
-    handlebar.position.set(0, 0.82, 0.42);
+    // Handlebar (Black + Chrome grips)
+    const handlebar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.72, 14), blackMat);
+    handlebar.position.set(0, 0.86, 0.43);
     handlebar.rotation.z = Math.PI / 2;
     modelGroup.add(handlebar);
 
-    // Rider Pelvis & Legs in Azure Blue Pants
+    // Rider Pelvis & Legs
     const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.18), pantsMat);
-    pelvis.position.set(0, 0.88, -0.18);
+    pelvis.position.set(0, 0.89, -0.20);
     modelGroup.add(pelvis);
 
-    const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.04, 0.36, 10), pantsMat);
-    legL.position.set(-0.12, 0.68, -0.12);
+    const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.04, 0.36, 12), pantsMat);
+    legL.position.set(-0.12, 0.69, -0.14);
     legL.rotation.x = 0.3;
     modelGroup.add(legL);
 
-    const legR = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.04, 0.36, 10), pantsMat);
-    legR.position.set(0.12, 0.68, -0.12);
+    const legR = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.04, 0.36, 12), pantsMat);
+    legR.position.set(0.12, 0.69, -0.14);
     legR.rotation.x = -0.2;
     modelGroup.add(legR);
 
-    // Rider Torso (Vibrant Orange Jersey, smooth back)
+    // Rider Torso
     const riderTorso = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.38, 0.2), riderJerseyMat);
-    riderTorso.position.set(0, 0.98, -0.1);
+    riderTorso.position.set(0, 1.00, -0.12);
     riderTorso.rotation.x = -0.42;
     modelGroup.add(riderTorso);
 
-    // Rider Head (Peach skin)
+    // Rider Head & Helmet
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 20, 16), skinMat);
-    head.position.set(0, 1.20, 0.03);
+    head.position.set(0, 1.22, 0.02);
     modelGroup.add(head);
 
-    // Rider Helmet (Azure Blue Dome with Visor Brim matching reference image)
     const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.145, 24, 16), helmetMat);
-    helmet.position.set(0, 1.24, 0.04);
+    helmet.position.set(0, 1.26, 0.03);
     modelGroup.add(helmet);
 
     const helmetBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.15, 0.03, 24), helmetMat);
-    helmetBrim.position.set(0, 1.18, 0.05);
+    helmetBrim.position.set(0, 1.20, 0.04);
     helmetBrim.rotation.x = 0.08;
     modelGroup.add(helmetBrim);
 
-    // Handlebar connecting arms (Orange Sleeves)
-    const leftArm = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.032, 0.38, 10), riderJerseyMat);
-    leftArm.position.set(-0.2, 1.02, 0.18);
+    // Arms gripping handlebars
+    const leftArm = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.032, 0.38, 12), riderJerseyMat);
+    leftArm.position.set(-0.2, 1.04, 0.18);
     leftArm.rotation.set(0.8, 0, 0.4);
     modelGroup.add(leftArm);
 
-    const rightArm = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.032, 0.38, 10), riderJerseyMat);
-    rightArm.position.set(0.2, 1.02, 0.18);
+    const rightArm = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.032, 0.38, 12), riderJerseyMat);
+    rightArm.position.set(0.2, 1.04, 0.18);
     rightArm.rotation.set(0.8, 0, -0.4);
     modelGroup.add(rightArm);
 
-    let animationId: number;
-    let angle = 0;
-
-    const animate = () => {
-      animationId = requestAnimationFrame(animate);
-      if (isRotating && modelGroupRef.current) {
-        angle += 0.012;
-        modelGroupRef.current.rotation.y = angle;
+    // Enable shadow casting & receiving across all bike/rider meshes (except contact shadow quad)
+    modelGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj !== contactShadowPlane) {
+        obj.castShadow = !isSoftwareGl;
+        obj.receiveShadow = true;
       }
+    });
+
+    let animationId = 0;
+    let lastTime = performance.now();
+
+    const animate = (now: number) => {
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      if (isRotatingRef.current && modelGroupRef.current) {
+        modelGroupRef.current.rotation.y += dt * 0.65;
+      }
+      controls.update();
       renderer.render(scene, camera);
+
+      if (isSoftwareGl) {
+        animationId = window.setTimeout(() => requestAnimationFrame(animate), 80);
+      } else {
+        animationId = requestAnimationFrame(animate);
+      }
     };
 
-    animate();
+    animationId = requestAnimationFrame(animate);
 
     const handleResize = () => {
       if (!container || !renderer) return;
-      const newW = container.clientWidth;
-      const newH = container.clientHeight;
+      const newW = container.clientWidth || 400;
+      const newH = container.clientHeight || 340;
       camera.aspect = newW / newH;
       camera.updateProjectionMatrix();
       renderer.setSize(newW, newH);
@@ -246,9 +379,16 @@ export const LgbModelPreviewer: React.FC<LgbModelPreviewerProps> = ({
     return () => {
       window.removeEventListener('resize', handleResize);
       cancelAnimationFrame(animationId);
+      clearTimeout(animationId);
+      controls.dispose();
+      stage.dispose();
+      contactShadowGeo.dispose();
+      contactShadowMat.dispose();
+      contactShadowTex.dispose();
+      disposeEnv();
       renderer.dispose();
     };
-  }, [model, isRotating]);
+  }, [model]);
 
   // Wireframe toggle effect
   useEffect(() => {
@@ -266,7 +406,7 @@ export const LgbModelPreviewer: React.FC<LgbModelPreviewerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fadeIn">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 animate-fadeIn">
       <div className="bg-[#0B132B] border border-blue-900/60 rounded-2xl w-full max-w-3xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
         {/* Modal Header */}
         <div className="px-6 py-4 bg-[#0A192F] border-b border-blue-900/40 flex items-center justify-between">
@@ -311,14 +451,20 @@ export const LgbModelPreviewer: React.FC<LgbModelPreviewerProps> = ({
         <div className="p-6 grid grid-cols-1 md:grid-cols-12 gap-6 overflow-y-auto">
           {/* 3D Viewport Column */}
           <div className="md:col-span-7 flex flex-col">
-            <div className="relative w-full h-[280px] bg-[#0A192F] rounded-xl border border-blue-900/50 overflow-hidden" ref={mountRef}>
+            <div className="relative w-full h-[290px] bg-[#0B172A] rounded-xl border border-blue-900/50 overflow-hidden" ref={mountRef}>
               <canvas ref={canvasRef} className="w-full h-full block cursor-grab active:cursor-grabbing" />
+
+              {webglError && (
+                <div className="absolute inset-0 bg-slate-950/95 flex items-center justify-center p-4 text-center text-xs text-amber-300">
+                  {webglError}
+                </div>
+              )}
               
-              {/* Interactive Viewport Controls Overlay */}
-              <div className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 bg-slate-950/70 backdrop-blur-md px-2.5 py-1 rounded-lg border border-blue-900/40 text-[11px] text-slate-300">
+              {/* Interactive Viewport Controls Overlay (solid surface over WebGL) */}
+              <div className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 bg-slate-950/90 px-2.5 py-1 rounded-lg border border-blue-900/50 text-[11px] text-slate-300">
                 <button
                   onClick={() => setIsRotating(!isRotating)}
-                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded hover:text-white ${isRotating ? 'text-[#00D4FF]' : 'text-slate-400'}`}
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded hover:text-white cursor-pointer ${isRotating ? 'text-[#00D4FF]' : 'text-slate-400'}`}
                 >
                   <RotateCw className="w-3 h-3" />
                   <span>{isRotating ? 'Rotasi Otomatis' : 'Diam'}</span>
@@ -326,20 +472,20 @@ export const LgbModelPreviewer: React.FC<LgbModelPreviewerProps> = ({
                 <span className="text-slate-600">|</span>
                 <button
                   onClick={() => setWireframe(!wireframe)}
-                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded hover:text-white ${wireframe ? 'text-[#00D4FF]' : 'text-slate-400'}`}
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded hover:text-white cursor-pointer ${wireframe ? 'text-[#00D4FF]' : 'text-slate-400'}`}
                 >
                   <Layers className="w-3 h-3" />
                   <span>Wireframe</span>
                 </button>
               </div>
 
-              <div className="absolute top-2.5 right-2.5 bg-blue-950/80 px-2 py-0.5 rounded text-[10px] font-mono text-[#00D4FF] border border-blue-500/30">
-                Three.js 60 FPS Viewport
+              <div className="absolute top-2.5 right-2.5 bg-slate-950/85 px-2 py-0.5 rounded text-[10px] font-mono text-[#00D4FF] border border-blue-500/30">
+                PBR Aspal · RoomEnv
               </div>
             </div>
 
             <p className="text-[11px] text-slate-400 mt-2 italic text-center">
-              Pratinjau visualisasi 3D dari struktur geometri file binary .lgb.
+              Geser untuk memutar sudut pandang 3D · Lantai aspal halus &amp; trotoar beton PBR.
             </p>
           </div>
 
