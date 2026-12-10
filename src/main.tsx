@@ -55,8 +55,18 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
-createRoot(document.getElementById('root')!).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>,
-);
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  try {
+    createRoot(rootEl).render(
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>,
+    );
+    (window as Window & {__APP_MOUNTED__?: boolean}).__APP_MOUNTED__ = true;
+  } catch (err) {
+    console.error('Root mount failed:', err);
+    rootEl.innerHTML =
+      '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#020617;color:#f1f5f9;font-family:system-ui,sans-serif;padding:24px;text-align:center;"><div style="max-width:420px;background:#0f172a;border:1px solid #1e293b;border-radius:16px;padding:24px;"><h1 style="color:#fbbf24;font-size:18px;margin:0 0 8px;">Gagal Memuat Simulator 3D</h1><p style="color:#cbd5e1;font-size:13px;margin:0 0 16px;">Terjadi kesalahan saat inisialisasi aplikasi.</p><button onclick="window.location.reload()" style="padding:8px 16px;background:#f59e0b;color:#020617;border:none;border-radius:10px;font-weight:700;cursor:pointer;">Muat Ulang</button></div></div>';
+  }
+}

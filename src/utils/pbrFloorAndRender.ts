@@ -35,18 +35,25 @@ export function applyRoomEnvironmentIBL(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene
 ): () => void {
-  const pmremGenerator = new THREE.PMREMGenerator(renderer);
-  pmremGenerator.compileEquirectangularShader();
-  const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-  scene.environment = envTarget.texture;
-  pmremGenerator.dispose();
+  try {
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    pmremGenerator.compileEquirectangularShader();
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    scene.environment = envTarget.texture;
+    pmremGenerator.dispose();
 
-  return () => {
-    if (scene.environment === envTarget.texture) {
-      scene.environment = null;
-    }
-    envTarget.dispose();
-  };
+    return () => {
+      if (scene.environment === envTarget.texture) {
+        scene.environment = null;
+      }
+      envTarget.dispose();
+    };
+  } catch (err) {
+    console.warn('RoomEnvironment IBL unavailable on this WebGL context:', err);
+    return () => {};
+  }
 }
 
 function deterministicHash(x: number, y: number): number {

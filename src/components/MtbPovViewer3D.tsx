@@ -3132,7 +3132,11 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
 
     // Pre-compile shaders on hardware GPU to avoid first-frame stutter
     if (!isSoftwareGl) {
-      renderer.compile(scene, mainCam);
+      try {
+        renderer.compile(scene, mainCam);
+      } catch (compileErr) {
+        console.warn('WebGL shader pre-compile fallback:', compileErr);
+      }
     }
 
     // Handle Window Resize

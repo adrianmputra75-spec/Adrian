@@ -17,6 +17,39 @@
         Aktifkan JavaScript di browser Anda untuk menjalankan VR Downhill MTB 3D Simulator.
       </div>
     </noscript>
+    <script>
+      (function () {
+        var bootError = '';
+        window.__APP_MOUNTED__ = false;
+        function captureErr(ev) {
+          if (window.__APP_MOUNTED__) return;
+          var msg = (ev && (ev.message || (ev.reason && (ev.reason.message || String(ev.reason))))) || '';
+          if (msg && !bootError) bootError = msg;
+        }
+        window.addEventListener('error', captureErr);
+        window.addEventListener('unhandledrejection', captureErr);
+        window.setTimeout(function () {
+          var root = document.getElementById('root');
+          if (window.__APP_MOUNTED__ || (root && root.childElementCount > 0)) return;
+          if (!root) return;
+          var isRawHtml = !!document.querySelector('script[src*="/src/main.tsx"]');
+          var title = isRawHtml
+            ? 'Konfigurasi GitHub Pages Belum Mengarah ke Hasil Build'
+            : 'Aplikasi Gagal Memuat di Browser';
+          var detail = isRawHtml
+            ? 'Halaman ini masih memuat file mentah /src/main.tsx karena GitHub Pages membaca folder / (root). Buka GitHub repo → Settings → Pages, lalu ubah Branch ke /docs atau ubah Source menjadi GitHub Actions.'
+            : (bootError || 'Terjadi kendala saat menjalankan skrip aplikasi. Coba muat ulang halaman atau cek konsol browser (F12).');
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#020617;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:24px;">' +
+              '<div style="max-width:460px;width:100%;background:#0f172a;border:1px solid #1e293b;border-radius:16px;padding:24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.5);">' +
+                '<h1 style="margin:0 0 10px;font-size:18px;font-weight:700;color:#fbbf24;">' + title + '</h1>' +
+                '<p style="margin:0 0 18px;font-size:13px;line-height:1.6;color:#cbd5e1;">' + detail.replace(/[<>&]/g, '') + '</p>' +
+                '<button type="button" onclick="window.location.reload()" style="padding:10px 18px;background:#f59e0b;color:#020617;border:none;border-radius:10px;font-weight:700;font-size:13px;cursor:pointer;">Muat Ulang Halaman</button>' +
+              '</div>' +
+            '</div>';
+        }, 3500);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
