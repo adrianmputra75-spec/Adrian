@@ -1,6 +1,9 @@
 import React from 'react';
 import { TerrainPreset, TelemetryData } from '../types';
 import { Mountain, Layers, Eye, Compass, TrendingDown, Gauge, Cpu, CheckCircle } from 'lucide-react';
+import topoMeshImg from '../assets/images/mtb_3d_topography_mesh_1791435504062.jpg';
+import downhillPovImg from '../assets/images/mtb_downhill_pov_hero_1791435487997.jpg';
+import vrSpatialImg from '../assets/images/mtb_vr_spatial_preview_1791435517620.jpg';
 
 interface TopographyAnalyzerProps {
   currentTerrain: TerrainPreset;
@@ -44,7 +47,7 @@ export const TopographyAnalyzer: React.FC<TopographyAnalyzerProps> = ({
         <div className="bg-slate-900/80 rounded-xl overflow-hidden border border-slate-800 flex flex-col group">
           <div className="relative h-44 overflow-hidden bg-slate-950">
             <img
-              src="/src/assets/images/mtb_3d_topography_mesh_1791435504062.jpg"
+              src={topoMeshImg}
               alt="Peta Relif Topografi 3D Garis Kontur Elevasi"
               className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
               referrerPolicy="no-referrer"
@@ -66,7 +69,7 @@ export const TopographyAnalyzer: React.FC<TopographyAnalyzerProps> = ({
         <div className="bg-slate-900/80 rounded-xl overflow-hidden border border-slate-800 flex flex-col group">
           <div className="relative h-44 overflow-hidden bg-slate-950">
             <img
-              src="/src/assets/images/mtb_downhill_pov_hero_1791435487997.jpg"
+              src={downhillPovImg}
               alt="Perspektif Kamera POV Sepeda Downhill Meluncur Cepat"
               className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
               referrerPolicy="no-referrer"
@@ -88,7 +91,7 @@ export const TopographyAnalyzer: React.FC<TopographyAnalyzerProps> = ({
         <div className="bg-slate-900/80 rounded-xl overflow-hidden border border-slate-800 flex flex-col group">
           <div className="relative h-44 overflow-hidden bg-slate-950">
             <img
-              src="/src/assets/images/mtb_vr_spatial_preview_1791435517620.jpg"
+              src={vrSpatialImg}
               alt="Simulasi VR Headset Stereoskopis Dual Eye"
               className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
               referrerPolicy="no-referrer"
