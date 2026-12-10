@@ -588,6 +588,7 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
   // Real-time Course Radar Minimap State & Canvas Ref
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isMinimapExpanded, setIsMinimapExpanded] = useState<boolean>(false);
+  const [webglError, setWebglError] = useState<string | null>(null);
   const [checkpointHud, setCheckpointHud] = useState({
     name: 'START: SUMMIT SKYLINE',
     shortName: 'CP 1 (1.000m)',
@@ -2807,13 +2808,20 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
     aerialCam.lookAt(0, 80, -1800);
     aerialCameraRef.current = aerialCam;
 
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      powerPreference: 'high-performance',
-      stencil: false,
-      alpha: true,
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        powerPreference: 'high-performance',
+        stencil: false,
+        alpha: true,
+      });
+    } catch (err) {
+      console.error('WebGL initialization failed:', err);
+      setWebglError('Browser atau perangkat ini belum mengaktifkan WebGL 3D.');
+      return;
+    }
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -4516,6 +4524,15 @@ export const MtbPovViewer3D: React.FC<MtbPovViewer3DProps> = ({
         onPointerDown={() => spatialSoundManager.initContext()}
         className="w-full h-full block cursor-grab active:cursor-grabbing relative z-10" 
       />
+
+      {webglError && (
+        <div className="absolute inset-0 z-50 bg-slate-950/95 flex items-center justify-center p-6 text-center">
+          <div className="max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-3">
+            <h3 className="text-base font-bold text-amber-400">WebGL 3D Tidak Tersedia</h3>
+            <p className="text-xs text-slate-300">{webglError}</p>
+          </div>
+        </div>
+      )}
 
       {/* Nitro Speed Lines / Tunnel Blur Overlay */}
       {isBoosting && (
